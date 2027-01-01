@@ -1494,7 +1494,35 @@ const SUPABASE_KEY = "sb_publishable_BJ1nFShIc1tal2ymYLilNQ_CLJHmz6b"; // sb_pub
   let base=null;
   try{base=JSON.parse(localStorage.getItem(BASE))}catch(e){}
   const setBase=data=>{base=structuredClone(data);try{localStorage.setItem(BASE,JSON.stringify(base));localStorage.setItem(VER,version)}catch(e){}};
-  const remote=()=>sb.from("app_state").select("data,version").eq("id",1).maybeSingle();
+  let role=null;
+  const staff=()=>role==="staff";
+  const remote=()=>staff()?sb.rpc("get_staff_state").maybeSingle():sb.from("app_state").select("data,version").eq("id",1).maybeSingle();
+  const write=(d,v)=>staff()?sb.rpc("save_staff_state",{p_data:d,p_version:v}):sb.from("app_state").update({data:d,version:v+1,updated_at:new Date().toISOString()}).eq("id",1).eq("version",v).select("version");
+  /* staff: Sales & Billing + Customers mattum */
+  const css=document.createElement("style");
+  css.textContent='.wi-staff .nav-item:not([data-page="sales"]):not([data-page="customers"]),.wi-staff .nav-group:not([data-group="sell"]),.wi-staff .nav-label{display:none!important}';
+  document.head.appendChild(css);
+  const fullRender=render;
+  render=function(){if(staff()&&currentPage!=="sales"&&currentPage!=="customers")currentPage="sales";fullRender();if(role==="admin"&&currentPage==="settings")staffPanel()};
+  function staffPanel(){
+    const el=document.createElement("div");el.className="panel";el.style.marginTop="16px";
+    el.innerHTML='<div class="panel-head"><h3>Staff login</h3><small>Sales &amp; Billing and Customers only</small></div><form><div class="form-grid"><div class="field"><label>Staff email</label><input class="input" name="email" type="email" autocomplete="off" required></div><div class="field"><label>New password (8+ characters)</label><input class="input" name="password" type="password" autocomplete="new-password" minlength="8" required></div></div><button class="btn blue" style="margin-top:12px">Save staff login</button></form>';
+    document.getElementById("content").appendChild(el);
+    const form=el.querySelector("form"),btn=form.querySelector("button");
+    form.onsubmit=async e=>{
+      e.preventDefault();btn.disabled=true;
+      const {error}=await sb.functions.invoke("staff-user",{body:{email:form.email.value.trim(),password:form.password.value}});
+      btn.disabled=false;
+      if(error){const info=await error.context?.json?.().catch(()=>null);return alert("Not saved: "+(info?.error||info?.message||error.message))}
+      form.reset();toast("Staff login saved.");
+    };
+  }
+  function applyRole(){
+    document.body.classList.toggle("wi-staff",staff());
+    document.querySelector(".profile b").textContent=staff()?"Staff":"Administrator";
+    document.querySelector(".profile small").textContent=staff()?"Sales access":"Owner access";
+    document.querySelector(".profile .avatar").textContent=staff()?"ST":"AD";
+  }
   const full=data=>({...structuredClone(initial),...data});
   const warnStock=()=>{if(db.products.some(p=>p.stock<0))alert("Some stock is below 0 because two devices sold the same item. Please check Stock Management.")};
   function combine(data){
@@ -1512,7 +1540,7 @@ const SUPABASE_KEY = "sb_publishable_BJ1nFShIc1tal2ymYLilNQ_CLJHmz6b"; // sb_pub
       do{
         again=false;
         const sent=structuredClone(db);
-        const {data,error}=await sb.from("app_state").update({data:sent,version:version+1,updated_at:new Date().toISOString()}).eq("id",1).eq("version",version).select("version");
+        const {data,error}=await write(sent,version);
         if(error){toast("Saved on this device. It will sync when online.");break}
         if(!data.length){ // another device saved first: combine and send again
           const r=await remote();
@@ -1530,6 +1558,7 @@ const SUPABASE_KEY = "sb_publishable_BJ1nFShIc1tal2ymYLilNQ_CLJHmz6b"; // sb_pub
     if(saving)return true;
     const {data,error}=await remote();
     if(error){failed=error;msg.textContent="Error: "+error.message;return false}
+    if(!data&&staff()){msg.textContent="Admin first oru thadava login pannanum.";return false}
     if(!data){ // first time: upload this browser's data
       const r=await sb.from("app_state").insert({id:1,data:db,version:1});
       if(r.error){msg.textContent="Error: "+r.error.message;return false}
@@ -1550,6 +1579,20 @@ const SUPABASE_KEY = "sb_publishable_BJ1nFShIc1tal2ymYLilNQ_CLJHmz6b"; // sb_pub
   const unlock=()=>{ready=true;msg.textContent="";box.style.display="none"};
   async function start(){
     msg.textContent="Loading...";
+    const {data:{session}}=await sb.auth.getSession();
+    const uid=session?.user.id;
+    if(!uid){msg.textContent="Please sign in again.";return}
+    // vera user login panna, pazhaya user data intha device la irukka koodathu
+    const last=localStorage.getItem("wi_uid");
+    if(last&&last!==uid){[STORE_KEY,BASE,VER,DIRTY,"wi_role","wi_conflict_backup"].forEach(k=>localStorage.removeItem(k));db=structuredClone(initial);base=null}
+    const r=await sb.rpc("my_role");
+    if(r.error){
+      role=localStorage.getItem("wi_role")||(base&&/fetch|network/i.test(r.error.message)?"admin":null);
+      if(!role){msg.textContent="Error: "+r.error.message;return}
+    }else role=r.data;
+    if(!role){msg.textContent="Intha login ku access kudukala.";await sb.auth.signOut({scope:"local"});return}
+    localStorage.setItem("wi_uid",uid);localStorage.setItem("wi_role",role);
+    applyRole();
     if(await pull())return unlock();
     // no internet: work with the data saved on this device
     if(base&&(!navigator.onLine||/fetch|network/i.test(failed?.message||""))){
@@ -1564,7 +1607,7 @@ const SUPABASE_KEY = "sb_publishable_BJ1nFShIc1tal2ymYLilNQ_CLJHmz6b"; // sb_pub
     if(localStorage.getItem(DIRTY)!==null){await push();if(localStorage.getItem(DIRTY)!==null)return alert("Some changes are not synced yet. Connect to the internet, then log out.")}
     if(!confirm("Log out?"))return;
     await sb.auth.signOut({scope:"local"});
-    [STORE_KEY,BASE,VER].forEach(k=>localStorage.removeItem(k));location.reload();
+    [STORE_KEY,BASE,VER,"wi_role","wi_uid","wi_conflict_backup"].forEach(k=>localStorage.removeItem(k));location.reload();
   };
   form.onsubmit=async e=>{
     e.preventDefault();msg.textContent="Checking...";

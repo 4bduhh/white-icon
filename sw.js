@@ -1,4 +1,4 @@
-const C="wi-v2";
+const C="wi-v4";
 const LIB="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2";
 const FILES=["./","index.html","manifest.webmanifest","icon-192.png","icon-512.png"];
 self.addEventListener("install",e=>{
